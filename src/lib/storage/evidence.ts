@@ -1,7 +1,77 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { ValidationError } from "@/lib/errors";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { getServerEnv } from "@/lib/env";
+import {
+  ConfigurationError,
+  ExternalServiceError,
+  NotFoundError,
+  ValidationError,
+} from "@/lib/errors";
+import { createModuleLogger } from "@/lib/logger";
+
+const storageLogger = createModuleLogger("lib.storage.evidence");
+
+let cachedSupabaseClient: SupabaseClient | null = null;
+let cachedSupabaseKey = "";
+
+export function resetSupabaseStorageClient(): void {
+  cachedSupabaseClient = null;
+  cachedSupabaseKey = "";
+}
+
+export function resolveEvidenceStorageBackend(): "supabase" | "local" {
+  const env = getServerEnv();
+  if (env.EVIDENCE_STORAGE_BACKEND === "supabase") {
+    return "supabase";
+  }
+  if (env.EVIDENCE_STORAGE_BACKEND === "local") {
+    if (env.NODE_ENV === "production") {
+      throw new ConfigurationError(
+        "Local filesystem evidence storage is not permitted in production. Configure Supabase Storage."
+      );
+    }
+    return "local";
+  }
+
+  if (env.NODE_ENV === "production") {
+    return "supabase";
+  }
+
+  return env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY ? "supabase" : "local";
+}
+
+function getSupabaseStorageConfig(): {
+  client: SupabaseClient;
+  bucket: string;
+} {
+  const env = getServerEnv();
+  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
+    throw new ConfigurationError(
+      "Supabase Storage is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY on the server."
+    );
+  }
+
+  const bucket = env.SUPABASE_STORAGE_BUCKET || "complaint-media";
+  const cacheKey = `${env.SUPABASE_URL}::${env.SUPABASE_SERVICE_ROLE_KEY}`;
+
+  if (!cachedSupabaseClient || cachedSupabaseKey !== cacheKey) {
+    cachedSupabaseClient = createClient(
+      env.SUPABASE_URL,
+      env.SUPABASE_SERVICE_ROLE_KEY,
+      {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+        },
+      }
+    );
+    cachedSupabaseKey = cacheKey;
+  }
+
+  return { client: cachedSupabaseClient, bucket };
+}
 
 export const MAX_EVIDENCE_FILES_PER_REQUEST = 5;
 export const MAX_EVIDENCE_FILE_BYTES = 5 * 1024 * 1024; // 5 MB
@@ -134,8 +204,9 @@ function resolveSafeStoragePath(storageKey: string): string {
 }
 
 /**
- * Stores validated evidence outside `public/` so it can only be served through
- * RBAC-protected API endpoints.
+ * Stores validated evidence in a private Supabase Storage bucket (or outside `public/`
+ * on local disk in development/tests) so it can only be served through RBAC-protected
+ * API proxy endpoints. Never generates public URLs.
  */
 export async function saveEvidenceImage(
   complaintId: string,
@@ -148,10 +219,29 @@ export async function saveEvidenceImage(
   }
 
   const storageKey = `${safeComplaintSegment}/${mediaId}.${validated.extension}`;
-  const fullPath = resolveSafeStoragePath(storageKey);
+  const backend = resolveEvidenceStorageBackend();
 
-  await fs.mkdir(path.dirname(fullPath), { recursive: true });
-  await fs.writeFile(fullPath, validated.buffer);
+  if (backend === "supabase") {
+    const { client, bucket } = getSupabaseStorageConfig();
+    const { error } = await client.storage
+      .from(bucket)
+      .upload(storageKey, validated.buffer, {
+        contentType: validated.mimeType,
+        upsert: false,
+      });
+
+    if (error) {
+      storageLogger.error("Supabase evidence upload failed", {
+        bucket,
+        storageKey,
+      });
+      throw new ExternalServiceError("Supabase Storage", error);
+    }
+  } else {
+    const fullPath = resolveSafeStoragePath(storageKey);
+    await fs.mkdir(path.dirname(fullPath), { recursive: true });
+    await fs.writeFile(fullPath, validated.buffer);
+  }
 
   return {
     mediaId,
@@ -164,6 +254,49 @@ export async function saveEvidenceImage(
 }
 
 export async function readStoredEvidenceImage(storageKey: string): Promise<Buffer> {
+  const backend = resolveEvidenceStorageBackend();
+
+  if (backend === "supabase") {
+    const { client, bucket } = getSupabaseStorageConfig();
+    const { data, error } = await client.storage.from(bucket).download(storageKey);
+
+    if (error || !data) {
+      storageLogger.warn("Supabase evidence download failed", {
+        bucket,
+        storageKey,
+      });
+      throw new NotFoundError("ComplaintMedia");
+    }
+
+    const arrayBuffer = await data.arrayBuffer();
+    return Buffer.from(arrayBuffer);
+  }
+
   const fullPath = resolveSafeStoragePath(storageKey);
   return fs.readFile(/*turbopackIgnore: true*/ fullPath);
+}
+
+/**
+ * Deletes an uploaded evidence object from the active storage backend.
+ * Intended for upload rollback and controlled cleanup.
+ */
+export async function deleteStoredEvidenceImage(storageKey: string): Promise<void> {
+  const backend = resolveEvidenceStorageBackend();
+
+  if (backend === "supabase") {
+    const { client, bucket } = getSupabaseStorageConfig();
+    const { error } = await client.storage.from(bucket).remove([storageKey]);
+
+    if (error) {
+      storageLogger.error("Supabase evidence delete failed", {
+        bucket,
+        storageKey,
+      });
+      throw new ExternalServiceError("Supabase Storage", error);
+    }
+    return;
+  }
+
+  const fullPath = resolveSafeStoragePath(storageKey);
+  await fs.rm(/*turbopackIgnore: true*/ fullPath, { force: true });
 }

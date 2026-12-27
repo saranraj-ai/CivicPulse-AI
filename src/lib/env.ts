@@ -59,6 +59,19 @@ const serverEnvSchema = z.object({
 
   RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(100),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60000),
+
+  // --- Evidence Storage (Supabase private bucket in production, local disk in dev/test) ---
+  EVIDENCE_STORAGE_BACKEND: z.enum(["supabase", "local"]).optional(),
+  SUPABASE_URL: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z.string().url("SUPABASE_URL must be a valid URL").optional()
+  ),
+  SUPABASE_SERVICE_ROLE_KEY: optionalNonEmptyString,
+  SUPABASE_STORAGE_BUCKET: z
+    .string()
+    .trim()
+    .min(1)
+    .default("complaint-media"),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;

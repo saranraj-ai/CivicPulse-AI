@@ -1,16 +1,20 @@
 import { NextResponse } from "next/server";
 import {
   AuthorizationError,
+  createModuleLogger,
   handleApiError,
   ValidationError,
 } from "@/lib";
 import { assertSameOrigin, extractRequestMeta, requireApiAuth } from "@/lib/auth";
 import {
+  deleteStoredEvidenceImage,
   MAX_EVIDENCE_FILES_PER_REQUEST,
   saveEvidenceImage,
   validateEvidenceImageFile,
 } from "@/lib/storage/evidence";
 import { AuditService, ComplaintService } from "@/services";
+
+const mediaLogger = createModuleLogger("api.complaints.media");
 
 export async function POST(
   request: Request,
@@ -68,19 +72,33 @@ export async function POST(
 
     for (const validated of validatedFiles) {
       const stored = await saveEvidenceImage(complaint.id, validated);
-      const record = await complaintService.addMedia({
-        id: stored.mediaId,
-        complaintId: complaint.id,
-        uploadedById: session.user.id,
-        mediaType: "IMAGE",
-        purpose: allowedPurpose,
-        fileUrl: stored.fileUrl,
-        storageKey: stored.storageKey,
-        mimeType: stored.mimeType,
-        fileSizeBytes: stored.fileSizeBytes,
-        checksum: stored.checksum,
-      });
-      createdRecords.push(record);
+      try {
+        const record = await complaintService.addMedia({
+          id: stored.mediaId,
+          complaintId: complaint.id,
+          uploadedById: session.user.id,
+          mediaType: "IMAGE",
+          purpose: allowedPurpose,
+          fileUrl: stored.fileUrl,
+          storageKey: stored.storageKey,
+          mimeType: stored.mimeType,
+          fileSizeBytes: stored.fileSizeBytes,
+          checksum: stored.checksum,
+        });
+        createdRecords.push(record);
+      } catch (dbError) {
+        try {
+          await deleteStoredEvidenceImage(stored.storageKey);
+        } catch (rollbackError) {
+          mediaLogger.error("Failed to rollback uploaded complaint evidence", {
+            complaintId: complaint.id,
+            storageKey: stored.storageKey,
+            errorName:
+              rollbackError instanceof Error ? rollbackError.name : "UnknownError",
+          });
+        }
+        throw dbError;
+      }
     }
 
     await auditService.record({
