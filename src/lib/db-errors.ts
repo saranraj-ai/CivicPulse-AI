@@ -6,6 +6,9 @@ import {
   NotFoundError,
   ValidationError,
 } from "./errors";
+import { createModuleLogger } from "./logger";
+
+const dbErrorLogger = createModuleLogger("lib.db-errors");
 
 /**
  * Translates Prisma ORM and PostgreSQL driver errors into standardized AppErrors
@@ -37,6 +40,14 @@ export function translateDatabaseError(error: unknown, entityName = "Record"): A
       }
       case "P2025": {
         return new NotFoundError(entityName);
+      }
+      case "P2028": {
+        dbErrorLogger.error("Prisma interactive transaction error (P2028)", {
+          entityName,
+          code: error.code,
+          reason: error.message.slice(0, 240),
+        });
+        return new ExternalServiceError("PostgreSQL", error);
       }
       case "P2024":
       case "P1001":

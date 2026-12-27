@@ -29,13 +29,14 @@ function createPrismaClientInstance(): PrismaClient {
     );
   }
 
+  const isProduction = env.NODE_ENV === "production";
   const pool =
     globalForPrisma.prismaPool ??
     new Pool({
       connectionString: env.DATABASE_URL,
-      max: env.NODE_ENV === "production" ? 20 : 3,
+      max: isProduction ? 20 : 10,
       idleTimeoutMillis: 15_000,
-      connectionTimeoutMillis: 5_000,
+      connectionTimeoutMillis: isProduction ? 5_000 : 10_000,
     });
 
   if (env.NODE_ENV !== "production") {
