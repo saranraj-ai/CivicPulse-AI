@@ -502,7 +502,7 @@ describe("Module 6 Step 6: Admin & Officer Management UI", () => {
         if (url.startsWith("/api/departments")) {
           return jsonResponse({ success: true, data: { items: SAMPLE_DEPARTMENTS } });
         }
-        if (url === "/api/locations/options") {
+        if (url === "/api/locations/options" || url === "/api/locations/states") {
           return jsonResponse({ success: true, data: { states: [] } });
         }
         if (url.startsWith("/api/admin/officers?") && method === "GET") {

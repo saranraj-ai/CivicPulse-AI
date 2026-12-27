@@ -126,6 +126,45 @@ describe("Module 5 Step 5: Frontend AI UI Integration", () => {
       if (url === "/api/locations/options") {
         return new Response(JSON.stringify(LOCATIONS_PAYLOAD), { status: 200 });
       }
+      if (url === "/api/locations/states") {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              states: LOCATIONS_PAYLOAD.data.states.map(({ id, code, name }) => ({
+                id,
+                code,
+                name,
+                divisionType: "STATE",
+              })),
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.startsWith("/api/locations/districts?stateId=state-ka")) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              stateId: "state-ka",
+              districts: LOCATIONS_PAYLOAD.data.states[0].districts.map(
+                ({ id, code, name }) => ({ id, code, name })
+              ),
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.startsWith("/api/locations/cities?") || url.startsWith("/api/locations/municipalities?")) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: { cities: [], municipalities: [] },
+          }),
+          { status: 200 }
+        );
+      }
       if (url === "/api/ai/analyze-draft") {
         return new Response(
           JSON.stringify({
@@ -218,6 +257,11 @@ describe("Module 5 Step 5: Frontend AI UI Integration", () => {
     fireEvent.change(screen.getByLabelText(/State \/ UT/), {
       target: { value: "state-ka" },
     });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("option", { name: "Bengaluru Urban" })
+      ).toBeInTheDocument();
+    });
     fireEvent.change(screen.getByLabelText(/District/), {
       target: { value: "dist-blr" },
     });
@@ -236,7 +280,7 @@ describe("Module 5 Step 5: Frontend AI UI Integration", () => {
         if (url === "/api/complaints/categories") {
           return new Response(JSON.stringify(CATEGORIES_PAYLOAD), { status: 200 });
         }
-        if (url === "/api/locations/options") {
+        if (url === "/api/locations/options" || url === "/api/locations/states") {
           return new Response(JSON.stringify(LOCATIONS_PAYLOAD), { status: 200 });
         }
         if (url === "/api/ai/analyze-draft") {

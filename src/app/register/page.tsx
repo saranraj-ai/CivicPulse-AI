@@ -14,33 +14,12 @@ import {
   CardTitle,
   FormField,
   Input,
+  LocationStateOptions,
   Select,
 } from "@/components/ui";
-
-interface CityOption {
-  id: string;
-  code: string;
-  name: string;
-}
-
-interface DistrictOption {
-  id: string;
-  code: string;
-  name: string;
-  cities: CityOption[];
-}
-
-interface StateOption {
-  id: string;
-  code: string;
-  name: string;
-  districts: DistrictOption[];
-}
+import { useLocationCascade } from "@/hooks";
 
 export default function CitizenRegisterPage() {
-  const [states, setStates] = React.useState<StateOption[]>([]);
-  const [locationsLoading, setLocationsLoading] = React.useState(true);
-
   const [fullName, setFullName] = React.useState("");
   const [email, setEmail] = React.useState("");
   const [phone, setPhone] = React.useState("");
@@ -60,38 +39,20 @@ export default function CitizenRegisterPage() {
     devVerifyUrl?: string;
   } | null>(null);
 
-  React.useEffect(() => {
-    let active = true;
-    async function loadLocations() {
-      try {
-        const res = await fetch("/api/locations/options");
-        const payload = (await res.json()) as {
-          success: boolean;
-          data?: { states: StateOption[] };
-        };
-        if (active && payload.success && payload.data) {
-          setStates(payload.data.states);
-        }
-      } catch {
-        if (active) {
-          setError("Unable to load states and districts. Please refresh.");
-        }
-      } finally {
-        if (active) {
-          setLocationsLoading(false);
-        }
-      }
-    }
-    loadLocations();
-    return () => {
-      active = false;
-    };
-  }, []);
+  const {
+    states,
+    districts,
+    cities,
+    loadingStates,
+    loadingDistricts,
+    loadingCities,
+    locationError,
+  } = useLocationCascade({
+    stateId,
+    districtId,
+  });
 
-  const selectedState = states.find((s) => s.id === stateId);
-  const districts = selectedState?.districts ?? [];
-  const selectedDistrict = districts.find((d) => d.id === districtId);
-  const cities = selectedDistrict?.cities ?? [];
+  const displayError = error ?? locationError;
 
   const passwordChecks = [
     { label: "At least 8 characters", met: password.length >= 8 },
@@ -239,13 +200,13 @@ export default function CitizenRegisterPage() {
         ) : (
           <form onSubmit={handleSubmit} noValidate>
             <CardContent className="space-y-5">
-              {error ? (
+              {displayError ? (
                 <div
                   role="alert"
                   className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-3 text-xs font-medium text-red-800"
                 >
                   <AlertCircle className="h-4 w-4 shrink-0 text-red-700 mt-0.5" />
-                  <span>{error}</span>
+                  <span>{displayError}</span>
                 </div>
               ) : null}
 
@@ -312,18 +273,21 @@ export default function CitizenRegisterPage() {
                 >
                   <Select
                     id="reg-state"
-                    disabled={locationsLoading}
+                    disabled={loadingStates}
                     value={stateId}
                     onChange={(e) => {
                       setStateId(e.target.value);
                       setDistrictId("");
                       setCityId("");
                     }}
-                    placeholder={locationsLoading ? "Loading..." : "Select State"}
-                    options={states.map((s) => ({ label: s.name, value: s.id }))}
+                    placeholder={
+                      loadingStates ? "Loading States & UTs..." : "Select State / UT"
+                    }
                     hasError={Boolean(fieldErrors.stateId)}
                     required
-                  />
+                  >
+                    <LocationStateOptions states={states} />
+                  </Select>
                 </FormField>
 
                 <FormField
@@ -334,26 +298,38 @@ export default function CitizenRegisterPage() {
                 >
                   <Select
                     id="reg-district"
-                    disabled={!stateId}
+                    disabled={!stateId || loadingDistricts}
                     value={districtId}
                     onChange={(e) => {
                       setDistrictId(e.target.value);
                       setCityId("");
                     }}
-                    placeholder="Select District"
+                    placeholder={
+                      loadingDistricts
+                        ? "Loading Districts..."
+                        : stateId && districts.length === 0
+                          ? "No districts available"
+                          : "Select District"
+                    }
                     options={districts.map((d) => ({ label: d.name, value: d.id }))}
                     hasError={Boolean(fieldErrors.districtId)}
                     required
                   />
                 </FormField>
 
-                <FormField id="reg-city" label="City" error={fieldErrors.cityId}>
+                <FormField id="reg-city" label="City / Town" error={fieldErrors.cityId}>
                   <Select
                     id="reg-city"
-                    disabled={!districtId || cities.length === 0}
+                    disabled={!districtId || loadingCities || cities.length === 0}
                     value={cityId}
                     onChange={(e) => setCityId(e.target.value)}
-                    placeholder={cities.length === 0 ? "Optional / N/A" : "Select City"}
+                    placeholder={
+                      loadingCities
+                        ? "Loading Cities / Towns..."
+                        : cities.length === 0
+                          ? "Optional / N/A"
+                          : "Select City / Town"
+                    }
                     options={cities.map((c) => ({ label: c.name, value: c.id }))}
                     hasError={Boolean(fieldErrors.cityId)}
                   />

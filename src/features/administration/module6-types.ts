@@ -92,6 +92,7 @@ export interface GeoOptionNode {
 }
 
 export interface LocationStateOption extends GeoOptionNode {
+  divisionType?: "STATE" | "UNION_TERRITORY";
   districts: Array<
     GeoOptionNode & {
       cities: GeoOptionNode[];

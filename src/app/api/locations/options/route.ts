@@ -13,6 +13,7 @@ export async function GET(request: Request): Promise<NextResponse> {
         id: true,
         code: true,
         name: true,
+        divisionType: true,
         districts: {
           orderBy: { name: "asc" },
           select: {

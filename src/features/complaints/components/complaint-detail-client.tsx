@@ -23,6 +23,10 @@ interface OfficerOption {
   officerProfile: {
     employeeCode: string;
     designation: string;
+    departmentMemberships?: Array<{
+      departmentId: string;
+      isPrimary: boolean;
+    }>;
   } | null;
 }
 
@@ -91,6 +95,29 @@ export function ComplaintDetailActions({
       active = false;
     };
   }, [isAdmin]);
+
+  const officerSelectOptions = React.useMemo(() => {
+    const matched: Array<{ label: string; value: string }> = [];
+    const others: Array<{ label: string; value: string }> = [];
+
+    for (const o of officers) {
+      const memberships = o.officerProfile?.departmentMemberships ?? [];
+      const matching = selectedDeptId
+        ? memberships.find((m) => m.departmentId === selectedDeptId)
+        : undefined;
+      const baseLabel = `${o.fullName} (${o.officerProfile?.designation ?? o.role})`;
+      if (matching) {
+        matched.push({
+          label: `${baseLabel} • ${matching.isPrimary ? "Primary Dept" : "Dept Member"}`,
+          value: o.id,
+        });
+      } else {
+        others.push({ label: baseLabel, value: o.id });
+      }
+    }
+
+    return [...matched, ...others];
+  }, [officers, selectedDeptId]);
 
   const statusChoices = React.useMemo(() => {
     if (viewerRole === "CITIZEN") {
@@ -323,10 +350,7 @@ export function ComplaintDetailActions({
                     value={selectedOfficerId}
                     onChange={(e) => setSelectedOfficerId(e.target.value)}
                     placeholder="Select officer"
-                    options={officers.map((o) => ({
-                      label: `${o.fullName} (${o.officerProfile?.designation ?? o.role})`,
-                      value: o.id,
-                    }))}
+                    options={officerSelectOptions}
                     required
                   />
                 </FormField>

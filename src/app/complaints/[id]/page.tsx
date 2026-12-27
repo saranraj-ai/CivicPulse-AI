@@ -21,12 +21,19 @@ import {
   LoadingState,
 } from "@/components/ui";
 import { AIInsightsPanel } from "@/features/complaints/components/ai-insights-panel";
+import { ComplaintCommunicationPanel } from "@/features/complaints/components/complaint-communication-panel";
 import { ComplaintDetailActions } from "@/features/complaints/components/complaint-detail-client";
+import { LeafletComplaintMap } from "@/features/complaints/components/leaflet-complaint-map";
 import {
   ComplaintPriorityBadge,
   ComplaintStatusBadge,
 } from "@/features/complaints/components/status-badge";
-import { AuthorizationError, getPrismaClient, NotFoundError } from "@/lib";
+import {
+  AuthorizationError,
+  getMapRuntimeConfig,
+  getPrismaClient,
+  NotFoundError,
+} from "@/lib";
 import { requirePageAuth } from "@/lib/auth";
 import { ComplaintService } from "@/services";
 import type { ComplaintPriority } from "@/types";
@@ -57,6 +64,7 @@ async function ComplaintDetailContent({
     throw error;
   }
 
+  const { tileUrlTemplate } = getMapRuntimeConfig();
   const prisma = getPrismaClient();
   const [taxonomyCategories, taxonomyDepartments] = await Promise.all([
     prisma.complaintCategory.findMany({
@@ -111,6 +119,28 @@ async function ComplaintDetailContent({
     isAccepted: rec.isAccepted,
     createdAt: rec.createdAt.toISOString(),
   }));
+
+  const serializedComments = complaint.comments.map((entry) => ({
+    id: entry.id,
+    body: entry.body,
+    isInternal: entry.isInternal,
+    createdAt: entry.createdAt.toISOString(),
+    author: {
+      id: entry.author.id,
+      fullName: entry.author.fullName,
+      role: entry.author.role,
+    },
+  }));
+
+  const serializedFeedback = complaint.feedback
+    ? {
+        id: complaint.feedback.id,
+        rating: complaint.feedback.rating,
+        comment: complaint.feedback.comment,
+        isSatisfied: complaint.feedback.isSatisfied,
+        createdAt: complaint.feedback.createdAt.toISOString(),
+      }
+    : null;
 
   const locationParts = [
     complaint.locality?.name,
@@ -230,6 +260,18 @@ async function ComplaintDetailContent({
               ) : null}
             </div>
           </div>
+
+          {complaint.latitude !== null && complaint.longitude !== null ? (
+            <div className="border-t border-grey-100 pt-5">
+              <LeafletComplaintMap
+                tileUrlTemplate={tileUrlTemplate}
+                latitude={complaint.latitude}
+                longitude={complaint.longitude}
+                interactive={false}
+                markerLabel={`${complaint.complaintNumber} — ${complaint.title}`}
+              />
+            </div>
+          ) : null}
         </CardContent>
       </Card>
 
@@ -248,6 +290,16 @@ async function ComplaintDetailContent({
         viewerRole={session.user.role}
         analyses={sanitizedAnalyses}
         recommendations={serializedRecommendations}
+      />
+
+      {/* Discussion & Citizen Resolution Feedback */}
+      <ComplaintCommunicationPanel
+        complaintId={complaint.id}
+        currentStatus={complaint.status}
+        viewerRole={session.user.role}
+        isOwner={complaint.citizenId === session.user.id}
+        comments={serializedComments}
+        feedback={serializedFeedback}
       />
 
       {/* Evidence Gallery */}

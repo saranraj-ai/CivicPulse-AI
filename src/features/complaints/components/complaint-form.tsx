@@ -22,12 +22,14 @@ import {
   CardTitle,
   FormField,
   Input,
+  LocationStateOptions,
   Select,
   Textarea,
 } from "@/components/ui";
-import { useDebounce } from "@/hooks";
+import { useDebounce, useLocationCascade } from "@/hooks";
 import type { ComplaintPriority } from "@/types";
 import { formatConfidencePercent } from "./ai-formatters";
+import { LeafletComplaintMap } from "./leaflet-complaint-map";
 import { ComplaintPriorityBadge } from "./status-badge";
 
 interface CategoryOption {
@@ -38,51 +40,6 @@ interface CategoryOption {
   defaultPriority: string;
   defaultSlaHours: number;
   department: { id: string; code: string; name: string };
-}
-
-interface LocalityOption {
-  id: string;
-  code: string;
-  name: string;
-  pinCode: string | null;
-}
-
-interface WardOption {
-  id: string;
-  code: string;
-  name: string;
-  wardNumber: number | null;
-  localities: LocalityOption[];
-}
-
-interface MunicipalityOption {
-  id: string;
-  code: string;
-  name: string;
-  type: string;
-  cityId: string | null;
-  wards: WardOption[];
-}
-
-interface CityOption {
-  id: string;
-  code: string;
-  name: string;
-}
-
-interface DistrictOption {
-  id: string;
-  code: string;
-  name: string;
-  cities: CityOption[];
-  municipalities: MunicipalityOption[];
-}
-
-interface StateOption {
-  id: string;
-  code: string;
-  name: string;
-  districts: DistrictOption[];
 }
 
 interface DuplicatePreview {
@@ -115,11 +72,14 @@ const ACCEPTED_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGES = 5;
 
-export function ComplaintForm() {
+export interface ComplaintFormProps {
+  mapTileUrl?: string | null;
+}
+
+export function ComplaintForm({ mapTileUrl }: ComplaintFormProps = {}) {
   const router = useRouter();
   const [categories, setCategories] = React.useState<CategoryOption[]>([]);
-  const [states, setStates] = React.useState<StateOption[]>([]);
-  const [loadingOptions, setLoadingOptions] = React.useState(true);
+  const [loadingCategories, setLoadingCategories] = React.useState(true);
 
   const [title, setTitle] = React.useState("");
   const [description, setDescription] = React.useState("");
@@ -152,45 +112,58 @@ export function ComplaintForm() {
 
   React.useEffect(() => {
     let active = true;
-    async function loadFormData() {
+    async function loadCategories() {
       try {
-        const [catRes, locRes] = await Promise.all([
-          fetch("/api/complaints/categories"),
-          fetch("/api/locations/options"),
-        ]);
-
+        const catRes = await fetch("/api/complaints/categories");
         const catPayload = (await catRes.json()) as {
           success: boolean;
           data?: { categories: CategoryOption[] };
-        };
-        const locPayload = (await locRes.json()) as {
-          success: boolean;
-          data?: { states: StateOption[] };
         };
 
         if (!active) return;
         if (catPayload.success && catPayload.data) {
           setCategories(catPayload.data.categories);
         }
-        if (locPayload.success && locPayload.data) {
-          setStates(locPayload.data.states);
-        }
       } catch {
         if (active) {
-          setError("Unable to load categories and locations. Please refresh.");
+          setError("Unable to load complaint categories. Please refresh.");
         }
       } finally {
         if (active) {
-          setLoadingOptions(false);
+          setLoadingCategories(false);
         }
       }
     }
 
-    loadFormData();
+    void loadCategories();
     return () => {
       active = false;
     };
   }, []);
+
+  const {
+    states,
+    districts,
+    cities,
+    municipalities,
+    wards,
+    localities,
+    loadingStates,
+    loadingDistricts,
+    loadingCities,
+    loadingWards,
+    loadingLocalities,
+    locationError,
+  } = useLocationCascade({
+    stateId,
+    districtId,
+    municipalityId,
+    wardId,
+    includeLocalBodies: true,
+  });
+
+  const displayError = error ?? locationError;
+  const loadingOptions = loadingCategories || loadingStates;
 
   React.useEffect(() => {
     return () => {
@@ -268,14 +241,7 @@ export function ComplaintForm() {
 
   const visibleDuplicates = canCheckDuplicates ? duplicates : [];
   const selectedState = states.find((s) => s.id === stateId);
-  const districts = selectedState?.districts ?? [];
   const selectedDistrict = districts.find((d) => d.id === districtId);
-  const cities = selectedDistrict?.cities ?? [];
-  const municipalities = selectedDistrict?.municipalities ?? [];
-  const selectedMunicipality = municipalities.find((m) => m.id === municipalityId);
-  const wards = selectedMunicipality?.wards ?? [];
-  const selectedWard = wards.find((w) => w.id === wardId);
-  const localities = selectedWard?.localities ?? [];
   const selectedCategory = categories.find((c) => c.id === categoryId);
 
   function handleDetectGps() {
@@ -521,13 +487,13 @@ export function ComplaintForm() {
 
       <form onSubmit={handleSubmit} noValidate>
         <CardContent className="space-y-6">
-          {error ? (
+          {displayError ? (
             <div
               role="alert"
               className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-3 text-xs font-medium text-red-800"
             >
               <AlertCircle className="h-4 w-4 shrink-0 text-red-700 mt-0.5" />
-              <span>{error}</span>
+              <span>{displayError}</span>
             </div>
           ) : null}
 
@@ -772,7 +738,7 @@ export function ComplaintForm() {
               >
                 <Select
                   id="cmp-state"
-                  disabled={loadingOptions}
+                  disabled={loadingStates}
                   value={stateId}
                   onChange={(e) => {
                     setStateId(e.target.value);
@@ -782,11 +748,12 @@ export function ComplaintForm() {
                     setWardId("");
                     setLocalityId("");
                   }}
-                  placeholder="Select State"
-                  options={states.map((s) => ({ label: s.name, value: s.id }))}
+                  placeholder={loadingStates ? "Loading States & UTs..." : "Select State / UT"}
                   hasError={Boolean(fieldErrors.stateId)}
                   required
-                />
+                >
+                  <LocationStateOptions states={states} />
+                </Select>
               </FormField>
 
               <FormField
@@ -797,7 +764,7 @@ export function ComplaintForm() {
               >
                 <Select
                   id="cmp-district"
-                  disabled={!stateId}
+                  disabled={!stateId || loadingDistricts}
                   value={districtId}
                   onChange={(e) => {
                     setDistrictId(e.target.value);
@@ -806,20 +773,28 @@ export function ComplaintForm() {
                     setWardId("");
                     setLocalityId("");
                   }}
-                  placeholder="Select District"
+                  placeholder={
+                    loadingDistricts ? "Loading Districts..." : "Select District"
+                  }
                   options={districts.map((d) => ({ label: d.name, value: d.id }))}
                   hasError={Boolean(fieldErrors.districtId)}
                   required
                 />
               </FormField>
 
-              <FormField id="cmp-city" label="City">
+              <FormField id="cmp-city" label="City / Town">
                 <Select
                   id="cmp-city"
-                  disabled={!districtId || cities.length === 0}
+                  disabled={!districtId || loadingCities || cities.length === 0}
                   value={cityId}
                   onChange={(e) => setCityId(e.target.value)}
-                  placeholder={cities.length === 0 ? "N/A" : "Select City"}
+                  placeholder={
+                    loadingCities
+                      ? "Loading Cities / Towns..."
+                      : cities.length === 0
+                        ? "N/A"
+                        : "Select City / Town"
+                  }
                   options={cities.map((c) => ({ label: c.name, value: c.id }))}
                 />
               </FormField>
@@ -827,14 +802,20 @@ export function ComplaintForm() {
               <FormField id="cmp-municipality" label="Municipality / Local Body">
                 <Select
                   id="cmp-municipality"
-                  disabled={!districtId || municipalities.length === 0}
+                  disabled={!districtId || loadingCities || municipalities.length === 0}
                   value={municipalityId}
                   onChange={(e) => {
                     setMunicipalityId(e.target.value);
                     setWardId("");
                     setLocalityId("");
                   }}
-                  placeholder={municipalities.length === 0 ? "N/A" : "Select Municipality"}
+                  placeholder={
+                    loadingCities
+                      ? "Loading Local Bodies..."
+                      : municipalities.length === 0
+                        ? "N/A"
+                        : "Select Municipality"
+                  }
                   options={municipalities.map((m) => ({ label: m.name, value: m.id }))}
                 />
               </FormField>
@@ -842,13 +823,19 @@ export function ComplaintForm() {
               <FormField id="cmp-ward" label="Ward">
                 <Select
                   id="cmp-ward"
-                  disabled={!municipalityId || wards.length === 0}
+                  disabled={!municipalityId || loadingWards || wards.length === 0}
                   value={wardId}
                   onChange={(e) => {
                     setWardId(e.target.value);
                     setLocalityId("");
                   }}
-                  placeholder={wards.length === 0 ? "N/A" : "Select Ward"}
+                  placeholder={
+                    loadingWards
+                      ? "Loading Wards..."
+                      : wards.length === 0
+                        ? "N/A"
+                        : "Select Ward"
+                  }
                   options={wards.map((w) => ({ label: w.name, value: w.id }))}
                 />
               </FormField>
@@ -856,7 +843,7 @@ export function ComplaintForm() {
               <FormField id="cmp-locality" label="Locality">
                 <Select
                   id="cmp-locality"
-                  disabled={!wardId || localities.length === 0}
+                  disabled={!wardId || loadingLocalities || localities.length === 0}
                   value={localityId}
                   onChange={(e) => {
                     const nextLocId = e.target.value;
@@ -866,7 +853,13 @@ export function ComplaintForm() {
                       setPinCode(loc.pinCode);
                     }
                   }}
-                  placeholder={localities.length === 0 ? "N/A" : "Select Locality"}
+                  placeholder={
+                    loadingLocalities
+                      ? "Loading Localities..."
+                      : localities.length === 0
+                        ? "N/A"
+                        : "Select Locality"
+                  }
                   options={localities.map((l) => ({ label: l.name, value: l.id }))}
                 />
               </FormField>
@@ -940,6 +933,32 @@ export function ComplaintForm() {
                 {gpsStatus}
               </p>
             ) : null}
+
+            <LeafletComplaintMap
+              tileUrlTemplate={mapTileUrl}
+              latitude={
+                latitude.trim() !== "" && Number.isFinite(Number(latitude))
+                  ? Number(latitude)
+                  : null
+              }
+              longitude={
+                longitude.trim() !== "" && Number.isFinite(Number(longitude))
+                  ? Number(longitude)
+                  : null
+              }
+              interactive={true}
+              markerLabel="Selected grievance site"
+              onCoordinatesSelect={(coords) => {
+                setLatitude(coords.latitude.toFixed(6));
+                setLongitude(coords.longitude.toFixed(6));
+                setGpsStatus("Pin updated on OpenStreetMap.");
+              }}
+              onClearCoordinates={() => {
+                setLatitude("");
+                setLongitude("");
+                setGpsStatus(null);
+              }}
+            />
           </div>
 
           {/* Photographic Evidence Upload */}

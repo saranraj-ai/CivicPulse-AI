@@ -11,6 +11,7 @@ import type {
 } from "@/generated/prisma/client";
 import {
   AuthorizationError,
+  ConflictError,
   createModuleLogger,
   createPaginatedResult,
   executeDbOperation,
@@ -20,10 +21,12 @@ import {
   resolvePaginationParams,
   ValidationError,
   withTransaction,
+  type DbClient,
 } from "@/lib";
 import type { AiTriageProvider, GeminiAiProviderOptions } from "@/services/ai";
 import {
   NotificationDispatcher,
+  type NotificationEventType,
   type PreparedEmailDispatch,
 } from "@/services/notifications";
 import type {
@@ -354,6 +357,20 @@ export class ComplaintService {
             },
           });
 
+        await this.prepareActiveAdminInAppNotifications(tx, {
+          complaintId: complaint.id,
+          complaintNumber: complaint.complaintNumber,
+          eventType: "ADMIN_NEW_COMPLAINT_ALERT",
+          eventKeyPrefix: `ADMIN_NEW_COMPLAINT:${complaint.id}`,
+          title: `New Complaint ${complaint.complaintNumber} Needs Review`,
+          message: `"${complaint.title}" was submitted (${complaint.priority} priority) in ${complaint.district.name}.`,
+          excludeUserId: parsed.citizenId,
+          metadata: {
+            status: complaint.status,
+            priority: complaint.priority,
+          },
+        });
+
         await this.auditService.record(
           {
             actorId: parsed.citizenId,
@@ -467,28 +484,86 @@ export class ComplaintService {
         });
 
         const isResolved = parsed.newStatus === "RESOLVED";
-        const eventType = isResolved
-          ? "COMPLAINT_RESOLVED"
-          : "COMPLAINT_STATUS_CHANGED";
+        const isReopened = parsed.newStatus === "REOPENED";
+        const pendingEmails: PreparedEmailDispatch[] = [];
 
-        const notificationPrep =
-          await this.notificationDispatcher.prepareInTransaction(tx, {
-            userId: existing.citizenId,
+        if (parsed.changedById !== existing.citizenId) {
+          const eventType = isResolved
+            ? "COMPLAINT_RESOLVED"
+            : isReopened
+              ? "COMPLAINT_REOPENED"
+              : "COMPLAINT_STATUS_CHANGED";
+
+          const citizenPrep =
+            await this.notificationDispatcher.prepareInTransaction(tx, {
+              userId: existing.citizenId,
+              complaintId: existing.id,
+              complaintNumber: existing.complaintNumber,
+              eventType,
+              eventKey: `${eventType}:${statusHistory.id}:${existing.citizenId}`,
+              title: isResolved
+                ? `Complaint ${existing.complaintNumber} Resolved`
+                : isReopened
+                  ? `Complaint ${existing.complaintNumber} Reopened`
+                  : `Complaint ${existing.complaintNumber} Updated`,
+              message: `Status changed from ${existing.status} to ${parsed.newStatus}${parsed.reason ? `: ${parsed.reason}` : "."}`,
+              channels: ["IN_APP", "EMAIL"],
+              metadata: {
+                previousStatus: existing.status,
+                newStatus: parsed.newStatus,
+                statusHistoryId: statusHistory.id,
+              },
+            });
+          pendingEmails.push(...citizenPrep.pendingEmails);
+        }
+
+        if (
+          existing.assignedOfficerId &&
+          existing.assignedOfficerId !== parsed.changedById
+        ) {
+          const officerEventType: NotificationEventType = isReopened
+            ? "COMPLAINT_REOPENED"
+            : isResolved
+              ? "COMPLAINT_RESOLVED"
+              : "COMPLAINT_STATUS_CHANGED";
+
+          const officerPrep =
+            await this.notificationDispatcher.prepareInTransaction(tx, {
+              userId: existing.assignedOfficerId,
+              complaintId: existing.id,
+              complaintNumber: existing.complaintNumber,
+              eventType: officerEventType,
+              eventKey: `${officerEventType}:${statusHistory.id}:${existing.assignedOfficerId}`,
+              title: isReopened
+                ? `Complaint ${existing.complaintNumber} Reopened`
+                : `Status Updated on ${existing.complaintNumber}`,
+              message: `Status changed from ${existing.status} to ${parsed.newStatus}${parsed.reason ? `: ${parsed.reason}` : "."}`,
+              channels: isReopened ? ["IN_APP", "EMAIL"] : ["IN_APP"],
+              metadata: {
+                previousStatus: existing.status,
+                newStatus: parsed.newStatus,
+                statusHistoryId: statusHistory.id,
+              },
+            });
+          pendingEmails.push(...officerPrep.pendingEmails);
+        }
+
+        if (isReopened) {
+          await this.prepareActiveAdminInAppNotifications(tx, {
             complaintId: existing.id,
             complaintNumber: existing.complaintNumber,
-            eventType,
-            eventKey: `${eventType}:${statusHistory.id}:${existing.citizenId}`,
-            title: isResolved
-              ? `Complaint ${existing.complaintNumber} Resolved`
-              : `Complaint ${existing.complaintNumber} Updated`,
-            message: `Status changed from ${existing.status} to ${parsed.newStatus}${parsed.reason ? `: ${parsed.reason}` : "."}`,
-            channels: ["IN_APP", "EMAIL"],
+            eventType: "COMPLAINT_REOPENED",
+            eventKeyPrefix: `COMPLAINT_REOPENED:${statusHistory.id}`,
+            title: `Complaint ${existing.complaintNumber} Reopened`,
+            message: `Complaint "${existing.title}" was reopened${parsed.reason ? `: ${parsed.reason}` : "."}`,
+            excludeUserId: parsed.changedById,
             metadata: {
               previousStatus: existing.status,
               newStatus: parsed.newStatus,
               statusHistoryId: statusHistory.id,
             },
           });
+        }
 
         await this.auditService.record(
           {
@@ -504,7 +579,7 @@ export class ComplaintService {
 
         return {
           updated,
-          pendingEmails: notificationPrep.pendingEmails,
+          pendingEmails,
         };
       },
       this.db,
@@ -640,6 +715,25 @@ export class ComplaintService {
             })
           : { outcomes: [], pendingEmails: [] };
 
+        const previousOfficerPrep =
+          isReassignment && previousOfficerId
+            ? await this.notificationDispatcher.prepareInTransaction(tx, {
+                userId: previousOfficerId,
+                complaintId: complaint.id,
+                complaintNumber: complaint.complaintNumber,
+                eventType: "COMPLAINT_REASSIGNED",
+                eventKey: `COMPLAINT_REASSIGNED_PREV:${assignment.id}:${previousOfficerId}`,
+                title: `Complaint ${complaint.complaintNumber} Reassigned`,
+                message: `Complaint "${complaint.title}" has been reassigned to ${officer.fullName}.`,
+                channels: ["IN_APP"],
+                metadata: {
+                  assignmentId: assignment.id,
+                  departmentId: parsed.departmentId,
+                  reassigned: true,
+                },
+              })
+            : { outcomes: [], pendingEmails: [] };
+
         await this.auditService.record(
           {
             actorId: parsed.assignedById,
@@ -661,6 +755,7 @@ export class ComplaintService {
           pendingEmails: [
             ...citizenPrep.pendingEmails,
             ...officerPrep.pendingEmails,
+            ...previousOfficerPrep.pendingEmails,
           ],
         };
       },
@@ -720,41 +815,283 @@ export class ComplaintService {
 
   async addComment(input: AddComplaintCommentInput) {
     const parsed = addCommentSchema.parse(input);
-    return executeDbOperation(
-      () =>
-        this.db.complaintComment.create({
+
+    const txResult = await withTransaction(
+      async (tx) => {
+        const [complaint, author] = await Promise.all([
+          tx.complaint.findUnique({
+            where: { id: parsed.complaintId },
+            select: {
+              id: true,
+              complaintNumber: true,
+              title: true,
+              citizenId: true,
+              assignedOfficerId: true,
+              departmentId: true,
+            },
+          }),
+          tx.user.findUnique({
+            where: { id: parsed.authorId },
+            select: { id: true, role: true, isActive: true, fullName: true },
+          }),
+        ]);
+
+        if (!complaint) {
+          throw new NotFoundError("Complaint");
+        }
+        if (!author || !author.isActive) {
+          throw new AuthorizationError("Active account authorization is required.");
+        }
+        if (author.role === "CITIZEN" && complaint.citizenId !== author.id) {
+          throw new AuthorizationError(
+            "You are not authorized to comment on another citizen's complaint."
+          );
+        }
+        if (author.role === "CITIZEN" && parsed.isInternal) {
+          throw new AuthorizationError("Citizens cannot post internal staff notes.");
+        }
+
+        const comment = await tx.complaintComment.create({
           data: parsed,
           include: {
             author: { select: { id: true, fullName: true, role: true } },
           },
-        }),
+        });
+
+        await this.auditService.record(
+          {
+            actorId: parsed.authorId,
+            action: "COMPLAINT_COMMENT_ADDED",
+            entityType: "Complaint",
+            entityId: complaint.id,
+            newData: {
+              commentId: comment.id,
+              isInternal: parsed.isInternal,
+              authorRole: author.role,
+            },
+          },
+          tx
+        );
+
+        const pendingEmails: PreparedEmailDispatch[] = [];
+        const snippet =
+          parsed.body.length > 140 ? `${parsed.body.slice(0, 137)}...` : parsed.body;
+
+        if (!parsed.isInternal && parsed.authorId !== complaint.citizenId) {
+          const citizenPrep =
+            await this.notificationDispatcher.prepareInTransaction(tx, {
+              userId: complaint.citizenId,
+              complaintId: complaint.id,
+              complaintNumber: complaint.complaintNumber,
+              eventType: "COMPLAINT_COMMENT_ADDED",
+              eventKey: `COMPLAINT_COMMENT:${comment.id}:${complaint.citizenId}`,
+              title: `New Update on ${complaint.complaintNumber}`,
+              message: `${author.fullName} commented: "${snippet}"`,
+              channels: ["IN_APP", "EMAIL"],
+              metadata: {
+                commentId: comment.id,
+              },
+            });
+          pendingEmails.push(...citizenPrep.pendingEmails);
+        }
+
+        if (
+          complaint.assignedOfficerId &&
+          complaint.assignedOfficerId !== parsed.authorId
+        ) {
+          const officerPrep =
+            await this.notificationDispatcher.prepareInTransaction(tx, {
+              userId: complaint.assignedOfficerId,
+              complaintId: complaint.id,
+              complaintNumber: complaint.complaintNumber,
+              eventType: "COMPLAINT_COMMENT_ADDED",
+              eventKey: `COMPLAINT_COMMENT:${comment.id}:${complaint.assignedOfficerId}`,
+              title: parsed.isInternal
+                ? `Internal Note on ${complaint.complaintNumber}`
+                : `New Comment on ${complaint.complaintNumber}`,
+              message: `${author.fullName} posted: "${snippet}"`,
+              channels: parsed.isInternal ? ["IN_APP"] : ["IN_APP", "EMAIL"],
+              metadata: {
+                commentId: comment.id,
+              },
+            });
+          pendingEmails.push(...officerPrep.pendingEmails);
+        }
+
+        if (parsed.authorId === complaint.citizenId && !parsed.isInternal) {
+          await this.prepareActiveAdminInAppNotifications(tx, {
+            complaintId: complaint.id,
+            complaintNumber: complaint.complaintNumber,
+            eventType: "COMPLAINT_COMMENT_ADDED",
+            eventKeyPrefix: `COMPLAINT_COMMENT:${comment.id}`,
+            title: `Citizen Reply on ${complaint.complaintNumber}`,
+            message: `${author.fullName} replied: "${snippet}"`,
+            excludeUserId: parsed.authorId,
+            metadata: {
+              commentId: comment.id,
+            },
+          });
+        }
+
+        return { comment, pendingEmails };
+      },
+      this.db,
       "ComplaintComment"
     );
+
+    await this.dispatchPostCommitEmailsSafely(
+      txResult.pendingEmails,
+      parsed.complaintId
+    );
+
+    return txResult.comment;
   }
 
   async submitFeedback(input: SubmitComplaintFeedbackInput) {
     const parsed = submitFeedbackSchema.parse(input);
-    const complaint = await executeDbOperation(
-      () => this.db.complaint.findUnique({ where: { id: parsed.complaintId } }),
-      "Complaint"
-    );
 
-    if (!complaint) {
-      throw new NotFoundError("Complaint");
-    }
-    if (complaint.status !== "RESOLVED") {
-      throw new ValidationError(
-        "Feedback can only be submitted after a complaint is RESOLVED."
-      );
-    }
+    const txResult = await withTransaction(
+      async (tx) => {
+        const complaint = await tx.complaint.findUnique({
+          where: { id: parsed.complaintId },
+          select: {
+            id: true,
+            complaintNumber: true,
+            title: true,
+            status: true,
+            citizenId: true,
+            assignedOfficerId: true,
+          },
+        });
 
-    return executeDbOperation(
-      () =>
-        this.db.complaintFeedback.create({
+        if (!complaint) {
+          throw new NotFoundError("Complaint");
+        }
+        if (complaint.citizenId !== parsed.citizenId) {
+          throw new AuthorizationError(
+            "Only the reporting citizen may submit resolution feedback."
+          );
+        }
+        if (complaint.status !== "RESOLVED") {
+          throw new ValidationError(
+            "Feedback can only be submitted after a complaint is RESOLVED."
+          );
+        }
+
+        const existingFeedback = await tx.complaintFeedback.findUnique({
+          where: { complaintId: complaint.id },
+          select: { id: true },
+        });
+        if (existingFeedback) {
+          throw new ConflictError(
+            "Resolution feedback has already been submitted for this complaint."
+          );
+        }
+
+        const feedback = await tx.complaintFeedback.create({
           data: parsed,
-        }),
+        });
+
+        await this.auditService.record(
+          {
+            actorId: parsed.citizenId,
+            action: "COMPLAINT_FEEDBACK_SUBMITTED",
+            entityType: "Complaint",
+            entityId: complaint.id,
+            newData: {
+              feedbackId: feedback.id,
+              rating: parsed.rating,
+              isSatisfied: parsed.isSatisfied,
+            },
+          },
+          tx
+        );
+
+        const pendingEmails: PreparedEmailDispatch[] = [];
+        const ratingSummary = `Rating: ${parsed.rating}/5 (${parsed.isSatisfied ? "Satisfied" : "Not Satisfied"}).`;
+
+        if (complaint.assignedOfficerId) {
+          const officerPrep =
+            await this.notificationDispatcher.prepareInTransaction(tx, {
+              userId: complaint.assignedOfficerId,
+              complaintId: complaint.id,
+              complaintNumber: complaint.complaintNumber,
+              eventType: "COMPLAINT_FEEDBACK_SUBMITTED",
+              eventKey: `COMPLAINT_FEEDBACK:${feedback.id}:${complaint.assignedOfficerId}`,
+              title: `Feedback Received for ${complaint.complaintNumber}`,
+              message: `Citizen submitted resolution feedback. ${ratingSummary}`,
+              channels: ["IN_APP", "EMAIL"],
+              metadata: {
+                feedbackId: feedback.id,
+              },
+            });
+          pendingEmails.push(...officerPrep.pendingEmails);
+        }
+
+        await this.prepareActiveAdminInAppNotifications(tx, {
+          complaintId: complaint.id,
+          complaintNumber: complaint.complaintNumber,
+          eventType: "COMPLAINT_FEEDBACK_SUBMITTED",
+          eventKeyPrefix: `COMPLAINT_FEEDBACK:${feedback.id}`,
+          title: `Resolution Feedback on ${complaint.complaintNumber}`,
+          message: `Citizen rated resolution for "${complaint.title}". ${ratingSummary}`,
+          excludeUserId: parsed.citizenId,
+          metadata: {
+            feedbackId: feedback.id,
+          },
+        });
+
+        return { feedback, pendingEmails };
+      },
+      this.db,
       "ComplaintFeedback"
     );
+
+    await this.dispatchPostCommitEmailsSafely(
+      txResult.pendingEmails,
+      parsed.complaintId
+    );
+
+    return txResult.feedback;
+  }
+
+  private async prepareActiveAdminInAppNotifications(
+    tx: DbClient,
+    params: {
+      complaintId: string;
+      complaintNumber: string;
+      eventType: NotificationEventType;
+      eventKeyPrefix: string;
+      title: string;
+      message: string;
+      excludeUserId?: string;
+      metadata?: Record<string, unknown>;
+    }
+  ): Promise<void> {
+    const activeAdmins = await tx.user.findMany({
+      where: {
+        role: "ADMIN",
+        isActive: true,
+        ...(params.excludeUserId ? { id: { not: params.excludeUserId } } : {}),
+      },
+      orderBy: { createdAt: "asc" },
+      take: 25,
+      select: { id: true },
+    });
+
+    for (const admin of activeAdmins) {
+      await this.notificationDispatcher.prepareInTransaction(tx, {
+        userId: admin.id,
+        complaintId: params.complaintId,
+        complaintNumber: params.complaintNumber,
+        eventType: params.eventType,
+        eventKey: `${params.eventKeyPrefix}:${admin.id}`,
+        title: params.title,
+        message: params.message,
+        channels: ["IN_APP"],
+        metadata: params.metadata,
+      });
+    }
   }
 
   async getById(complaintId: string) {

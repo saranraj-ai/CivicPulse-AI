@@ -45,8 +45,13 @@ export {
   validateAdminIdParam,
 } from "./super-admin-admins-api";
 export type { AdminApiRateLimitScope, PublicAdminDto } from "./super-admin-admins-api";
-export { clientEnv, getServerEnv, resetServerEnvCache } from "./env";
-export type { ServerEnv } from "./env";
+export {
+  clientEnv,
+  getMapRuntimeConfig,
+  getServerEnv,
+  resetServerEnvCache,
+} from "./env";
+export type { MapRuntimeConfig, ServerEnv } from "./env";
 export {
   AppError,
   AuthenticationError,

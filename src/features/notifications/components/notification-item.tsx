@@ -100,6 +100,16 @@ export function NotificationItem({
             {notification.message}
           </p>
 
+          {notification.channel === "EMAIL" && notification.status === "FAILED" ? (
+            <p className="text-xs text-red-700">
+              Email could not be delivered externally (SMTP unconfigured or temporarily unavailable); in-app notifications remain delivered.
+            </p>
+          ) : notification.channel === "EMAIL" && notification.status === "PENDING" ? (
+            <p className="text-xs text-amber-800">
+              Email queued for SMTP delivery.
+            </p>
+          ) : null}
+
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-xs text-grey-500">
             <time dateTime={notification.createdAt}>
               {formatIndianDateTime(notification.createdAt)}

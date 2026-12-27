@@ -22,6 +22,8 @@ export { Input } from "./input";
 export type { InputProps } from "./input";
 export { LoadingState } from "./loading-state";
 export type { LoadingStateProps } from "./loading-state";
+export { LocationStateOptions } from "./location-state-options";
+export type { LocationStateOptionsProps } from "./location-state-options";
 export { Select } from "./select";
 export type { SelectOption, SelectProps } from "./select";
 export { Skeleton } from "./skeleton";

@@ -29,13 +29,13 @@ import {
   FormField,
   Input,
   LoadingState,
+  LocationStateOptions,
   PaginationBar,
   Select,
   Textarea,
 } from "@/components/ui";
 import {
   getFriendlyApiErrorMessage,
-  getLocationOptionsApi,
   listDepartmentsApi,
   listOfficersApi,
   mapDetailsToFieldErrors,
@@ -45,11 +45,10 @@ import {
 import { FeedbackBanner } from "@/features/administration/components/feedback-banner";
 import type {
   DepartmentSummary,
-  LocationStateOption,
   OfficerListItem,
   PaginationMeta,
 } from "@/features/administration/module6-types";
-import { useDebounce } from "@/hooks";
+import { useDebounce, useLocationCascade } from "@/hooks";
 import { formatIndianNumber } from "@/utils";
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -95,7 +94,6 @@ const EMPTY_REGISTER_FORM: RegisterOfficerFormState = {
 export function OfficersManager() {
   const [officers, setOfficers] = React.useState<OfficerListItem[]>([]);
   const [departments, setDepartments] = React.useState<DepartmentSummary[]>([]);
-  const [states, setStates] = React.useState<LocationStateOption[]>([]);
   const [pagination, setPagination] = React.useState<PaginationMeta | null>(null);
   const [isLoading, setIsLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState<string | null>(null);
@@ -165,12 +163,11 @@ export function OfficersManager() {
 
   const loadSupportingData = React.useCallback(async () => {
     try {
-      const [deptRes, locRes] = await Promise.all([
-        listDepartmentsApi({ includeInactive: true, pageSize: 100 }),
-        getLocationOptionsApi().catch(() => ({ data: { states: [] } })),
-      ]);
+      const deptRes = await listDepartmentsApi({
+        includeInactive: true,
+        pageSize: 100,
+      });
       setDepartments(deptRes.data.items);
-      setStates(locRes.data.states);
     } catch {
       // Non-fatal: table still loads; department dropdown stays empty
     }
@@ -184,27 +181,21 @@ export function OfficersManager() {
     void loadOfficers();
   }, [loadOfficers]);
 
-  const selectedState = React.useMemo(
-    () => states.find((s) => s.id === regForm.stateId),
-    [regForm.stateId, states]
-  );
-  const districts = React.useMemo(
-    () => selectedState?.districts ?? [],
-    [selectedState]
-  );
-  const selectedDistrict = React.useMemo(
-    () => districts.find((d) => d.id === regForm.districtId),
-    [districts, regForm.districtId]
-  );
-  const municipalities = React.useMemo(
-    () => selectedDistrict?.municipalities ?? [],
-    [selectedDistrict]
-  );
-  const selectedMunicipality = React.useMemo(
-    () => municipalities.find((m) => m.id === regForm.municipalityId),
-    [municipalities, regForm.municipalityId]
-  );
-  const wards = selectedMunicipality?.wards ?? [];
+  const {
+    states,
+    districts,
+    cities,
+    municipalities,
+    wards,
+    loadingDistricts,
+    loadingCities,
+    loadingWards,
+  } = useLocationCascade({
+    stateId: regForm.stateId,
+    districtId: regForm.districtId,
+    municipalityId: regForm.municipalityId,
+    includeLocalBodies: true,
+  });
 
   function validateRegisterForm(form: RegisterOfficerFormState): Record<string, string> {
     const errors: Record<string, string> = {};
@@ -566,8 +557,8 @@ export function OfficersManager() {
               </div>
 
               {states.length > 0 ? (
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                  <FormField id="officer-reg-state" label="State (optional)">
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+                  <FormField id="officer-reg-state" label="State / UT (optional)">
                     <Select
                       id="officer-reg-state"
                       value={regForm.stateId}
@@ -582,11 +573,10 @@ export function OfficersManager() {
                         }))
                       }
                       disabled={isRegistering}
-                      options={[
-                        { label: "Any State", value: "" },
-                        ...states.map((s) => ({ label: s.name, value: s.id })),
-                      ]}
-                    />
+                    >
+                      <option value="">Any State / UT</option>
+                      <LocationStateOptions states={states} />
+                    </Select>
                   </FormField>
 
                   <FormField id="officer-reg-district" label="District (optional)">
@@ -602,10 +592,34 @@ export function OfficersManager() {
                           wardId: "",
                         }))
                       }
-                      disabled={isRegistering || !regForm.stateId}
+                      disabled={isRegistering || !regForm.stateId || loadingDistricts}
                       options={[
-                        { label: "Any District", value: "" },
+                        {
+                          label: loadingDistricts ? "Loading..." : "Any District",
+                          value: "",
+                        },
                         ...districts.map((d) => ({ label: d.name, value: d.id })),
+                      ]}
+                    />
+                  </FormField>
+
+                  <FormField id="officer-reg-city" label="City / Town (optional)">
+                    <Select
+                      id="officer-reg-city"
+                      value={regForm.cityId}
+                      onChange={(e) =>
+                        setRegForm((prev) => ({
+                          ...prev,
+                          cityId: e.target.value,
+                        }))
+                      }
+                      disabled={isRegistering || !regForm.districtId || loadingCities}
+                      options={[
+                        {
+                          label: loadingCities ? "Loading..." : "Any City / Town",
+                          value: "",
+                        },
+                        ...cities.map((c) => ({ label: c.name, value: c.id })),
                       ]}
                     />
                   </FormField>
@@ -624,9 +638,12 @@ export function OfficersManager() {
                           wardId: "",
                         }))
                       }
-                      disabled={isRegistering || !regForm.districtId}
+                      disabled={isRegistering || !regForm.districtId || loadingCities}
                       options={[
-                        { label: "Any Municipality", value: "" },
+                        {
+                          label: loadingCities ? "Loading..." : "Any Municipality",
+                          value: "",
+                        },
                         ...municipalities.map((m) => ({
                           label: m.name,
                           value: m.id,
@@ -642,9 +659,12 @@ export function OfficersManager() {
                       onChange={(e) =>
                         setRegForm((prev) => ({ ...prev, wardId: e.target.value }))
                       }
-                      disabled={isRegistering || !regForm.municipalityId}
+                      disabled={isRegistering || !regForm.municipalityId || loadingWards}
                       options={[
-                        { label: "Any Ward", value: "" },
+                        {
+                          label: loadingWards ? "Loading..." : "Any Ward",
+                          value: "",
+                        },
                         ...wards.map((w) => ({ label: w.name, value: w.id })),
                       ]}
                     />

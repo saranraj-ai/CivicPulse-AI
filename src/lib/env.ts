@@ -41,7 +41,21 @@ const serverEnvSchema = z.object({
 
   GEOCODING_PROVIDER: z.enum(["nominatim", "google", "mapbox"]).default("nominatim"),
   GOOGLE_MAPS_API_KEY: optionalNonEmptyString,
-  MAP_TILE_URL: optionalNonEmptyString,
+  MAP_TILE_URL: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z
+      .string()
+      .trim()
+      .refine(
+        (url) =>
+          /^https?:\/\/.+/.test(url) &&
+          url.includes("{z}") &&
+          url.includes("{x}") &&
+          url.includes("{y}"),
+        "MAP_TILE_URL must be an http(s) tile template containing {z}, {x}, and {y}"
+      )
+      .optional()
+  ),
 
   RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(100),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60000),
@@ -77,6 +91,22 @@ export function getServerEnv(): ServerEnv {
  */
 export function resetServerEnvCache(): void {
   cachedEnv = null;
+}
+
+export interface MapRuntimeConfig {
+  tileUrlTemplate: string | null;
+  geocodingProvider: ServerEnv["GEOCODING_PROVIDER"];
+}
+
+/**
+ * Returns non-secret geospatial runtime configuration for server components.
+ */
+export function getMapRuntimeConfig(): MapRuntimeConfig {
+  const env = getServerEnv();
+  return {
+    tileUrlTemplate: env.MAP_TILE_URL ?? null,
+    geocodingProvider: env.GEOCODING_PROVIDER,
+  };
 }
 
 export const clientEnv = {

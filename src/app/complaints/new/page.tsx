@@ -3,10 +3,12 @@ import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { Button, LoadingState } from "@/components/ui";
 import { ComplaintForm } from "@/features/complaints/components/complaint-form";
+import { getMapRuntimeConfig } from "@/lib";
 import { requirePageAuth } from "@/lib/auth";
 
 async function NewComplaintContent() {
   await requirePageAuth(["CITIZEN", "SUPER_ADMIN"]);
+  const { tileUrlTemplate } = getMapRuntimeConfig();
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
@@ -17,7 +19,7 @@ async function NewComplaintContent() {
           </Button>
         </Link>
       </div>
-      <ComplaintForm />
+      <ComplaintForm mapTileUrl={tileUrlTemplate} />
     </div>
   );
 }

@@ -11,6 +11,7 @@ import {
   LoadingState,
   StatCard,
 } from "@/components/ui";
+import { CitizenProfileCard } from "@/features/citizen/components/citizen-profile-card";
 import { DashboardShell } from "@/features/authentication/components/dashboard-shell";
 import {
   ComplaintPriorityBadge,
@@ -123,6 +124,8 @@ async function CitizenDashboardContent() {
           )}
         </CardContent>
       </Card>
+
+      <CitizenProfileCard />
     </DashboardShell>
   );
 }

@@ -2,12 +2,16 @@ import { z } from "zod";
 
 export const notificationEventTypeSchema = z.enum([
   "COMPLAINT_SUBMITTED",
+  "ADMIN_NEW_COMPLAINT_ALERT",
   "COMPLAINT_ASSIGNED",
   "COMPLAINT_ASSIGNED_TO_OFFICER",
   "COMPLAINT_REASSIGNED",
   "COMPLAINT_STATUS_CHANGED",
   "COMPLAINT_RESOLVED",
+  "COMPLAINT_REOPENED",
   "COMPLAINT_PRIORITY_CHANGED",
+  "COMPLAINT_COMMENT_ADDED",
+  "COMPLAINT_FEEDBACK_SUBMITTED",
 ]);
 
 export type NotificationEventType = z.infer<typeof notificationEventTypeSchema>;

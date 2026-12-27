@@ -25,21 +25,19 @@ import {
   FormField,
   Input,
   LoadingState,
+  LocationStateOptions,
   Select,
 } from "@/components/ui";
 import {
   getFriendlyApiErrorMessage,
-  getLocationOptionsApi,
   getOfficerApi,
   mapDetailsToFieldErrors,
   setOfficerStatusApi,
   updateOfficerApi,
 } from "@/features/administration/api";
 import { FeedbackBanner } from "@/features/administration/components/feedback-banner";
-import type {
-  LocationStateOption,
-  OfficerDetail,
-} from "@/features/administration/module6-types";
+import type { OfficerDetail } from "@/features/administration/module6-types";
+import { useLocationCascade } from "@/hooks";
 import { formatIndianDateTime } from "@/utils";
 
 export interface OfficerDetailWorkspaceProps {
@@ -48,7 +46,6 @@ export interface OfficerDetailWorkspaceProps {
 
 export function OfficerDetailWorkspace({ officerId }: OfficerDetailWorkspaceProps) {
   const [officer, setOfficer] = React.useState<OfficerDetail | null>(null);
-  const [states, setStates] = React.useState<LocationStateOption[]>([]);
   const [isLoading, setIsLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [feedback, setFeedback] = React.useState<{
@@ -66,6 +63,7 @@ export function OfficerDetailWorkspace({ officerId }: OfficerDetailWorkspaceProp
   const [isAvailable, setIsAvailable] = React.useState(true);
   const [stateId, setStateId] = React.useState("");
   const [districtId, setDistrictId] = React.useState("");
+  const [cityId, setCityId] = React.useState("");
   const [municipalityId, setMunicipalityId] = React.useState("");
   const [wardId, setWardId] = React.useState("");
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({});
@@ -80,13 +78,9 @@ export function OfficerDetailWorkspace({ officerId }: OfficerDetailWorkspaceProp
     setIsLoading(true);
     setLoadError(null);
     try {
-      const [officerRes, locRes] = await Promise.all([
-        getOfficerApi(officerId, true),
-        getLocationOptionsApi().catch(() => ({ data: { states: [] } })),
-      ]);
+      const officerRes = await getOfficerApi(officerId, true);
       const o = officerRes.data.officer;
       setOfficer(o);
-      setStates(locRes.data.states);
 
       setFullName(o.fullName);
       setPhone(o.phone ?? "");
@@ -98,6 +92,7 @@ export function OfficerDetailWorkspace({ officerId }: OfficerDetailWorkspaceProp
         setIsAvailable(o.officerProfile.isAvailable);
         setStateId(o.officerProfile.stateId ?? "");
         setDistrictId(o.officerProfile.districtId ?? "");
+        setCityId(o.officerProfile.cityId ?? "");
         setMunicipalityId(o.officerProfile.municipalityId ?? "");
         setWardId(o.officerProfile.wardId ?? "");
       }
@@ -118,27 +113,21 @@ export function OfficerDetailWorkspace({ officerId }: OfficerDetailWorkspaceProp
     };
   }, [loadData]);
 
-  const selectedState = React.useMemo(
-    () => states.find((s) => s.id === stateId),
-    [stateId, states]
-  );
-  const districts = React.useMemo(
-    () => selectedState?.districts ?? [],
-    [selectedState]
-  );
-  const selectedDistrict = React.useMemo(
-    () => districts.find((d) => d.id === districtId),
-    [districtId, districts]
-  );
-  const municipalities = React.useMemo(
-    () => selectedDistrict?.municipalities ?? [],
-    [selectedDistrict]
-  );
-  const selectedMunicipality = React.useMemo(
-    () => municipalities.find((m) => m.id === municipalityId),
-    [municipalities, municipalityId]
-  );
-  const wards = selectedMunicipality?.wards ?? [];
+  const {
+    states,
+    districts,
+    cities,
+    municipalities,
+    wards,
+    loadingDistricts,
+    loadingCities,
+    loadingWards,
+  } = useLocationCascade({
+    stateId,
+    districtId,
+    municipalityId,
+    includeLocalBodies: true,
+  });
 
   async function handleSaveUpdate(event: React.FormEvent) {
     event.preventDefault();
@@ -168,6 +157,7 @@ export function OfficerDetailWorkspace({ officerId }: OfficerDetailWorkspaceProp
         isAvailable,
         stateId: stateId || null,
         districtId: districtId || null,
+        cityId: cityId || null,
         municipalityId: municipalityId || null,
         wardId: wardId || null,
       });
@@ -437,23 +427,23 @@ export function OfficerDetailWorkspace({ officerId }: OfficerDetailWorkspaceProp
             </div>
 
             {states.length > 0 ? (
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <FormField id="edit-officer-state" label="State">
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+                <FormField id="edit-officer-state" label="State / UT">
                   <Select
                     id="edit-officer-state"
                     value={stateId}
                     onChange={(e) => {
                       setStateId(e.target.value);
                       setDistrictId("");
+                      setCityId("");
                       setMunicipalityId("");
                       setWardId("");
                     }}
                     disabled={isSaving}
-                    options={[
-                      { label: "Unassigned", value: "" },
-                      ...states.map((s) => ({ label: s.name, value: s.id })),
-                    ]}
-                  />
+                  >
+                    <option value="">Unassigned</option>
+                    <LocationStateOptions states={states} />
+                  </Select>
                 </FormField>
                 <FormField id="edit-officer-district" label="District">
                   <Select
@@ -461,13 +451,32 @@ export function OfficerDetailWorkspace({ officerId }: OfficerDetailWorkspaceProp
                     value={districtId}
                     onChange={(e) => {
                       setDistrictId(e.target.value);
+                      setCityId("");
                       setMunicipalityId("");
                       setWardId("");
                     }}
-                    disabled={isSaving || !stateId}
+                    disabled={isSaving || !stateId || loadingDistricts}
                     options={[
-                      { label: "Unassigned", value: "" },
+                      {
+                        label: loadingDistricts ? "Loading..." : "Unassigned",
+                        value: "",
+                      },
                       ...districts.map((d) => ({ label: d.name, value: d.id })),
+                    ]}
+                  />
+                </FormField>
+                <FormField id="edit-officer-city" label="City / Town">
+                  <Select
+                    id="edit-officer-city"
+                    value={cityId}
+                    onChange={(e) => setCityId(e.target.value)}
+                    disabled={isSaving || !districtId || loadingCities}
+                    options={[
+                      {
+                        label: loadingCities ? "Loading..." : "Unassigned",
+                        value: "",
+                      },
+                      ...cities.map((c) => ({ label: c.name, value: c.id })),
                     ]}
                   />
                 </FormField>
@@ -479,9 +488,12 @@ export function OfficerDetailWorkspace({ officerId }: OfficerDetailWorkspaceProp
                       setMunicipalityId(e.target.value);
                       setWardId("");
                     }}
-                    disabled={isSaving || !districtId}
+                    disabled={isSaving || !districtId || loadingCities}
                     options={[
-                      { label: "Unassigned", value: "" },
+                      {
+                        label: loadingCities ? "Loading..." : "Unassigned",
+                        value: "",
+                      },
                       ...municipalities.map((m) => ({ label: m.name, value: m.id })),
                     ]}
                   />
@@ -491,9 +503,12 @@ export function OfficerDetailWorkspace({ officerId }: OfficerDetailWorkspaceProp
                     id="edit-officer-ward"
                     value={wardId}
                     onChange={(e) => setWardId(e.target.value)}
-                    disabled={isSaving || !municipalityId}
+                    disabled={isSaving || !municipalityId || loadingWards}
                     options={[
-                      { label: "Unassigned", value: "" },
+                      {
+                        label: loadingWards ? "Loading..." : "Unassigned",
+                        value: "",
+                      },
                       ...wards.map((w) => ({ label: w.name, value: w.id })),
                     ]}
                   />

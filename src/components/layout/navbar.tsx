@@ -217,7 +217,17 @@ export function Navbar({ items, userRole }: NavbarProps) {
                   </Link>
                 </li>
               </>
-            ) : null}
+            ) : (
+              <li>
+                <Link
+                  href="/register"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="block rounded-lg px-3 py-2 text-sm font-semibold text-cyan-400 hover:bg-navy-800"
+                >
+                  Citizen Portal
+                </Link>
+              </li>
+            )}
           </ul>
         </nav>
       ) : null}
